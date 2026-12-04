@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<title>연희동 촬영 지도</title>
+<link rel="manifest" href="manifest.json">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;background:#efece4;color:#222}
+#map{position:fixed;inset:0;touch-action:none;display:block}
+#top{position:fixed;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:flex;gap:6px;align-items:flex-start;pointer-events:none}
+.card{background:#fffffff2;border-radius:12px;box-shadow:0 1px 4px #0002;padding:8px 10px;font-size:13px;pointer-events:auto}
+#stats b{font-size:15px}#st{white-space:pre-line}
+#legend{white-space:nowrap;margin-left:auto}#legend span{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+#msg{position:fixed;left:8px;right:8px;top:calc(104px + env(safe-area-inset-top));display:none;background:#fff8e1;border:1px solid #e8c95a;border-radius:10px;padding:8px 10px;font-size:13px;white-space:pre-line}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:flex;gap:6px;background:#ffffffee;box-shadow:0 -1px 4px #0002}
+#bar button,#bar label{flex:1;text-align:center;font-size:14px;padding:12px 4px;border-radius:10px;border:0;background:#2f6e57;color:#fff;font-weight:600}
+#bar .sec{background:#e7e3d8;color:#333}#bar .on{background:#1a73e8;color:#fff}
+input[type=file]{display:none}
+#sheet{position:fixed;left:8px;right:8px;bottom:calc(72px + env(safe-area-inset-bottom));max-height:42vh;overflow:auto;display:none}
+#sheet .it{border-top:1px solid #eee;padding:6px 0;font-size:13px}
+#sheet button{font-size:13px;padding:6px 10px;border-radius:8px;border:0;background:#2f6e57;color:#fff;margin-top:4px}
+#src{position:fixed;right:6px;bottom:calc(70px + env(safe-area-inset-bottom));font-size:9px;color:#555;background:#ffffffb0;padding:1px 4px;border-radius:4px}
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:15px;background:#efece4;padding:24px;text-align:center}
+#locBtn{position:fixed;right:10px;bottom:calc(96px + env(safe-area-inset-bottom));width:44px;height:44px;border-radius:22px;border:0;background:#fff;box-shadow:0 1px 4px #0003;font-size:20px}
+</style></head><body>
+<canvas id="map"></canvas>
+<div id="top">
+  <div class="card" id="stats"><b>연희동 촬영 지도</b><div id="st">불러오는 중…</div></div>
+  <div class="card" id="legend"><span style="background:#3f9b62"></span>찍음<br><span style="background:#e08a2c"></span>다시<br><span style="background:#8fb3c4"></span>판정 대기<br><span style="background:#cfc8b8"></span>안 찍음</div>
+</div>
+<div id="msg"></div>
+<div id="sheet" class="card"></div>
+<div id="src"></div>
+<button id="locBtn" title="내 위치로">◎</button>
+<div id="bar">
+  <label for="ph">📷 사진</label><input id="ph" type="file" accept="image/*" capture="environment">
+  <label for="vd" class="sec">🎥 동영상</label><input id="vd" type="file" accept="video/*" capture="environment">
+  <button id="cmpBtn" class="sec">🧭 방향</button>
+  <button id="listBtn" class="sec">기록</button>
+</div>
+<div id="loading">연희동 지도를 불러오는 중…</div>
+<script>
+'use strict'
+// 사진·영상·위치 기록은 이 휴대폰 안(localStorage)과, 보스가 공유하는 구글 드라이브에만 있다. 이 페이지는 어디에도 올리지 않는다.
+const $ = (id) => document.getElementById(id)
+const cv = $('map'), g = cv.getContext('2d')
+const DPR = Math.min(2, devicePixelRatio || 1)
+let A = null, KX = 1, KY = 110574, C0 = [0, 0]
+const toXY = (lon, lat) => [(lon - C0[0]) * KX, (lat - C0[1]) * KY]
+let view = { cx: 0, cy: 0, s: 0.5 }, follow = true
+let me = null, heading = null
+let cov = { buildings: {}, messages: [], updated: null }
+const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch (e) { return d } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} } }
+let shots = LS.get('shots', []), track = LS.get('track', [])
+
+function msg(t, ms) { const m = $('msg'); if (!t) { m.style.display = 'none'; return } m.textContent = t; m.style.display = 'block'; if (ms) setTimeout(() => { if (m.textContent === t) m.style.display = 'none' }, ms) }
+
+fetch('./area.json').then((r) => r.json()).then((d) => {
+  A = d; C0 = d.center; KX = 111320 * Math.cos(d.center[1] * Math.PI / 180)
+  A.roads.forEach((r) => { r.xy = r.p.map((q) => toXY(q[0], q[1])) })
+  A.bldg.forEach((b) => { b.xy = b.p.map((q) => toXY(q[0], q[1])); let sx = 0, sy = 0; b.xy.forEach((q) => { sx += q[0]; sy += q[1] }); b.c = [sx / b.xy.length, sy / b.xy.length]; b.shop = false })
+  A.pois.forEach((p) => { p.xy = toXY(p.p[0], p.p[1]); const b = nearestBldg(p.xy, 10); if (b) b.shop = true })
+  A.inCircle = A.bldg.filter((b) => Math.hypot(b.c[0], b.c[1]) <= A.radius_m)
+  $('src').textContent = A.src
+  $('loading').style.display = 'none'
+  resize(); fit(); startGps(); loadCov(); setInterval(loadCov, 60000); stats(); draw()
+}).catch((e) => { $('loading').textContent = '지도 자료를 불러오지 못했습니다: ' + e })
+
+// ---------- 판정 결과(클로이가 올림) ----------
+function loadCov() {
+  fetch('./coverage.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((c) => {
+    if (!c) return
+    const changed = c.updated !== cov.updated
+    cov = c; stats(); draw()
+    if (changed && c.messages && c.messages.length && cov.updated) msg('클로이 판정 갱신 · ' + c.messages[0], 9000)
+  }).catch(() => {})
+}
+
+// ---------- 위치·방향 ----------
+function startGps() {
+  if (!navigator.geolocation) { msg('이 기기는 위치 기능이 없습니다.'); return }
+  navigator.geolocation.watchPosition((p) => {
+    const [x, y] = toXY(p.coords.longitude, p.coords.latitude)
+    me = { x, y, lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }
+    const last = track[track.length - 1]
+    if (!last || Math.hypot(last[0] - x, last[1] - y) > 8) { track.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10]); if (track.length > 5000) track.shift(); LS.set('track', track) }
+    if (follow) { view.cx = x; view.cy = y; if (view.s < 1.5) view.s = 2.5 }
+    stats(); draw()
+  }, (e) => msg(e.code === 1 ? '위치 권한이 꺼져 있습니다. 브라우저 설정에서 이 사이트의 위치를 허용해 주세요.' : 'GPS 신호를 받지 못했습니다. 잠시 뒤 다시 시도합니다.', 8000), { enableHighAccuracy: true, maximumAge: 3000 })
+}
+$('locBtn').onclick = () => { follow = true; if (me) { view.cx = me.x; view.cy = me.y; if (view.s < 1.5) view.s = 2.5; draw() } else msg('아직 위치를 받는 중입니다.', 3000) }
+$('cmpBtn').onclick = async () => {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { if (await DeviceOrientationEvent.requestPermission() !== 'granted') throw new Error('거부') }
+    const h = (e) => { const v = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? 360 - e.alpha : null); if (v != null) { heading = v; draw() } }
+    addEventListener('deviceorientationabsolute', h); addEventListener('deviceorientation', h)
+    $('cmpBtn').classList.add('on'); msg('방향을 켰습니다. 사진에 바라본 방향이 함께 기록됩니다.', 4000)
+  } catch (e) { msg('방향 권한을 받지 못했습니다.', 4000) }
+}
+
+// ---------- 찍기 → 이름에 위치 넣기 → 드라이브로 공유 ----------
+$('ph').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) take(f, 'photo') }
+$('vd').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) take(f, 'video') }
+const pad = (n) => String(n).padStart(2, '0')
+async function take(file, kind) {
+  const d = new Date(), ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  const fresh = me && Date.now() - me.t < 60000
+  const loc = fresh ? `_${me.lat.toFixed(6)}_${me.lon.toFixed(6)}_a${Math.round(me.acc)}` : '_nogps'
+  const hd = heading != null ? `_h${Math.round(heading)}` : ''
+  let out = file, ext = (file.name.match(/\.[a-z0-9]+$/i) || [kind === 'photo' ? '.jpg' : '.mp4'])[0].toLowerCase()
+  // 위치가 있으면 줄여서 올림(데이터 절약). GPS가 없으면 사진 속 위치 정보(EXIF)를 살리려고 원본 그대로
+  if (kind === 'photo' && fresh) { try { out = await shrink(file, 2560, 0.88); ext = '.jpg' } catch (e) {} }
+  const name = `yh_${ts}${loc}${hd}_${kind === 'photo' ? 'p' : 'v'}${ext}`
+  const f2 = new File([out], name, { type: out.type || file.type })
+  const shot = { name, kind, t: d.getTime(), x: fresh ? me.x : null, y: fresh ? me.y : null, h: heading, shared: false }
+  shots.push(shot); LS.set('shots', shots); stats(); draw()
+  await share(f2, shot)
+}
+async function share(file, shot) {
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: file.name })
+      shot.shared = true; LS.set('shots', shots); msg('공유 화면에서 "Drive" → 폴더 "연희동 촬영"으로 올리셨다면 3~5분 뒤 판정이 지도에 나타납니다.', 7000)
+    } else { download(file); shot.shared = true; LS.set('shots', shots); msg('이 브라우저는 바로 공유가 안 되어 파일로 저장했습니다. 드라이브 앱에서 "연희동 촬영" 폴더로 올려 주세요.', 9000) }
+  } catch (e) { if (e && e.name === 'AbortError') msg('공유를 취소했습니다. "기록"에서 다시 공유할 수 있습니다.', 6000); else { download(file); msg('공유에 실패해 파일로 저장했습니다.', 6000) } }
+  pendingFiles.set(shot.name, file); stats(); draw()
+}
+const pendingFiles = new Map() // 이번 화면을 연 동안만 다시 공유 가능
+function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); a.remove() }
+
+// ---------- 기록 ----------
+$('listBtn').onclick = () => { const s = $('sheet'); s.style.display = s.style.display === 'block' ? 'none' : 'block'; if (s.style.display === 'block') renderList() }
+function renderList() {
+  const s = $('sheet'); s.textContent = ''
+  const h = document.createElement('b'); h.textContent = '이 휴대폰의 촬영 기록'; s.append(h)
+  const m = document.createElement('div'); m.style.cssText = 'font-size:12px;color:#666;margin:4px 0'
+  m.textContent = '클로이 최근 판정: ' + ((cov.messages || [])[0] || '아직 없음') + (cov.updated ? ` (${new Date(cov.updated).toLocaleTimeString('ko-KR')})` : ''); s.append(m)
+  ;(cov.messages || []).slice(1, 6).forEach((t) => { const e = document.createElement('div'); e.style.cssText = 'font-size:12px;color:#666'; e.textContent = '· ' + t; s.append(e) })
+  shots.slice().reverse().slice(0, 60).forEach((sh) => {
+    const it = document.createElement('div'); it.className = 'it'
+    it.textContent = `${sh.kind === 'photo' ? '📷' : '🎥'} ${new Date(sh.t).toLocaleTimeString('ko-KR')} · ${sh.x == null ? '위치 없음' : '위치 있음'} · ${sh.shared ? '공유함' : '아직 안 올림'}`
+    const f = pendingFiles.get(sh.name)
+    if (f) { const b = document.createElement('button'); b.textContent = '다시 공유'; b.onclick = () => share(f, sh); it.append(document.createElement('br'), b) }
+    s.append(it)
+  })
+  const clr = document.createElement('button'); clr.textContent = '이 휴대폰 기록 지우기(사진·드라이브는 그대로)'; clr.style.background = '#999'
+  clr.onclick = () => { if (confirm('이 휴대폰의 촬영 점·다녀간 길 기록을 지울까요? 드라이브에 올린 사진은 지워지지 않습니다.')) { shots = []; track = []; LS.set('shots', shots); LS.set('track', track); renderList(); stats(); draw() } }
+  s.append(document.createElement('br'), clr)
+}
+
+// ---------- 통계·다음 안내 ----------
+let nextB = null
+const st = (b) => cov.buildings ? cov.buildings[b.id] : undefined
+function stats() {
+  if (!A) return
+  const ins = A.inCircle, ok = ins.filter((b) => st(b) === 'ok').length, rt = ins.filter((b) => st(b) === 'retake').length
+  const shops = ins.filter((b) => b.shop), shopOk = shops.filter((b) => st(b) === 'ok').length
+  nextB = null
+  if (me) {
+    let best = 1e9
+    const near = (cov.next || []).map((id) => A.bldg.find((b) => b.id === id)).filter(Boolean)
+    const pool = near.length ? near : ins
+    pool.forEach((b) => { const s = st(b); if (s === 'ok') return; let d = Math.hypot(b.c[0] - me.x, b.c[1] - me.y); if (b.shop) d *= 0.6; if (s === 'retake') d *= 0.5; if (d < best) { best = d; nextB = b } })
+  }
+  const todays = shots.filter((s) => Date.now() - s.t < 12 * 3600e3).length
+  $('st').textContent = `반경 1km 건물 ${ins.length.toLocaleString()} · 찍음 ${ok} · 다시 ${rt}\n가게 건물 ${shopOk}/${shops.length} · 오늘 찍은 수 ${todays}` +
+    (me ? `\nGPS 정확도 약 ${Math.round(me.acc)}m` : '\nGPS 받는 중…') + (nextB ? ` · 다음: ${Math.round(Math.hypot(nextB.c[0] - me.x, nextB.c[1] - me.y))}m(빨간 테두리)` : '')
+}
+
+// ---------- 그리기 ----------
+function resize() { cv.width = innerWidth * DPR; cv.height = innerHeight * DPR; cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px'; draw() }
+addEventListener('resize', resize)
+function fit() { view.cx = 0; view.cy = 0; view.s = Math.min(innerWidth, innerHeight - 160) / 2100 }
+const W2S = (x, y) => [(x - view.cx) * view.s * DPR + cv.width / 2, -(y - view.cy) * view.s * DPR + cv.height / 2]
+const S2W = (px, py) => [(px * DPR - cv.width / 2) / (view.s * DPR) + view.cx, -(py * DPR - cv.height / 2) / (view.s * DPR) + view.cy]
+const RW = { primary: 12, primary_link: 7, secondary: 10, secondary_link: 7, tertiary: 8, residential: 5, service: 3.5, unclassified: 5, living_street: 4, footway: 2, path: 1.6, steps: 1.8, pedestrian: 3, cycleway: 2, trunk: 14, trunk_link: 8, busway: 6 }
+let raf = 0
+function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; drawNow() }) }
+function path(xy) { g.beginPath(); for (let i = 0; i < xy.length; i++) { const [x, y] = W2S(xy[i][0], xy[i][1]); i ? g.lineTo(x, y) : g.moveTo(x, y) } }
+function drawNow() {
+  if (!A) return
+  g.fillStyle = '#efece4'; g.fillRect(0, 0, cv.width, cv.height)
+  const k = view.s * DPR
+  const [ox, oy] = W2S(0, 0)
+  g.beginPath(); g.arc(ox, oy, A.radius_m * k, 0, Math.PI * 2); g.fillStyle = '#f7f5ef'; g.fill(); g.strokeStyle = '#9b8f78'; g.setLineDash([8 * DPR, 6 * DPR]); g.lineWidth = 1.5 * DPR; g.stroke(); g.setLineDash([])
+  const vw = cv.width / k / 2 + 60, vh = cv.height / k / 2 + 60
+  const vis = (xy) => xy.some((q) => Math.abs(q[0] - view.cx) < vw && Math.abs(q[1] - view.cy) < vh)
+  g.lineCap = 'round'; g.lineJoin = 'round'
+  A.roads.forEach((r) => { if (!vis(r.xy)) return; g.lineWidth = Math.max(1, (RW[r.c] || 3) * k); g.strokeStyle = /primary|secondary|trunk/.test(r.c) ? '#ddd2a6' : '#d8d4ca'; path(r.xy); g.stroke() })
+  A.bldg.forEach((b) => {
+    if (Math.abs(b.c[0] - view.cx) > vw || Math.abs(b.c[1] - view.cy) > vh) return
+    const s = st(b)
+    g.fillStyle = s === 'ok' ? '#3f9b62' : s === 'retake' ? '#e08a2c' : s === 'pending' ? '#8fb3c4' : (b.shop ? '#c3b697' : '#cfc8b8')
+    path(b.xy); g.closePath(); g.fill()
+    if (k > 1.2) { g.strokeStyle = '#a79f8e'; g.lineWidth = 0.6 * DPR; g.stroke() }
+  })
+  if (nextB) { g.strokeStyle = '#d02b2b'; g.lineWidth = 3 * DPR; path(nextB.xy); g.closePath(); g.stroke() }
+  if (track.length > 1) { g.strokeStyle = '#1a73e866'; g.lineWidth = 3 * DPR; path(track); g.stroke() }
+  shots.forEach((s) => {
+    if (s.x == null) return
+    const [x, y] = W2S(s.x, s.y)
+    if (s.h != null) { const a = (s.h - 90) * Math.PI / 180; g.fillStyle = '#2f6e5755'; g.beginPath(); g.moveTo(x, y); g.arc(x, y, 16 * DPR, a - 0.5, a + 0.5); g.closePath(); g.fill() }
+    g.fillStyle = s.kind === 'photo' ? '#2f6e57' : '#6b4fa0'; g.beginPath(); g.arc(x, y, 4 * DPR, 0, Math.PI * 2); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5 * DPR; g.stroke()
+  })
+  g.textAlign = 'center'
+  const big = /^(school|university|station|subway_entrance|supermarket|townhall|community_centre|marketplace|police|post_office)$/
+  const list = k > 1.6 ? A.pois : A.pois.filter((p) => big.test(p.k))
+  g.font = `${k > 1.6 ? '' : 'bold '}${11 * DPR}px -apple-system,"Apple SD Gothic Neo",sans-serif`
+  const placed = []
+  list.forEach((p) => {
+    const [x, y] = W2S(p.xy[0], p.xy[1]); if (x < -80 || y < -20 || x > cv.width + 80 || y > cv.height + 20) return
+    g.fillStyle = poiColor(p.k); g.beginPath(); g.arc(x, y, 3.5 * DPR, 0, Math.PI * 2); g.fill()
+    const w = g.measureText(p.n).width, r = [x - w / 2 - 2, y - 18 * DPR, x + w / 2 + 2, y - 4 * DPR]
+    if (placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) return
+    placed.push(r); g.fillStyle = '#333'; g.strokeStyle = '#ffffffdd'; g.lineWidth = 3 * DPR; g.strokeText(p.n, x, y - 6 * DPR); g.fillText(p.n, x, y - 6 * DPR)
+  })
+  if (me) {
+    const [x, y] = W2S(me.x, me.y)
+    g.fillStyle = '#1a73e822'; g.beginPath(); g.arc(x, y, Math.max(me.acc * k, 10 * DPR), 0, Math.PI * 2); g.fill()
+    if (nextB) { const [nx, ny] = W2S(nextB.c[0], nextB.c[1]); g.strokeStyle = '#d02b2b'; g.setLineDash([4 * DPR, 4 * DPR]); g.lineWidth = 2 * DPR; g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke(); g.setLineDash([]) }
+    if (heading != null) { const a = (heading - 90) * Math.PI / 180; g.fillStyle = '#1a73e855'; g.beginPath(); g.moveTo(x, y); g.arc(x, y, 34 * DPR, a - 0.45, a + 0.45); g.closePath(); g.fill() }
+    g.fillStyle = '#1a73e8'; g.beginPath(); g.arc(x, y, 7 * DPR, 0, Math.PI * 2); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3 * DPR; g.stroke()
+  }
+  const m = [10, 20, 50, 100, 200, 500].find((v) => v * k > 60 * DPR) || 500
+  g.fillStyle = '#333'; g.fillRect(12 * DPR, cv.height - 110 * DPR, m * k, 3 * DPR); g.font = `${11 * DPR}px sans-serif`; g.textAlign = 'left'; g.fillText(m + 'm', 12 * DPR, cv.height - 116 * DPR)
+}
+function poiColor(k) {
+  k = String(k)
+  if (/restaurant|fast_food|food|cafe|bakery|bar|pub|ice_cream/.test(k)) return '#c8483c'
+  if (/school|university|kindergarten|library/.test(k)) return '#6b4fa0'
+  if (/station|subway|bus|platform|stop/.test(k)) return '#1d5fa8'
+  if (/pharmacy|clinic|dentist|hospital|doctors/.test(k)) return '#1f7a4d'
+  if (/place_of_worship|church/.test(k)) return '#8a6d3b'
+  if (/park/.test(k)) return '#3f9b62'
+  return '#555'
+}
+function nearestBldg(xy, max) { let best = null, bd = max; A.bldg.forEach((b) => { const d = Math.hypot(b.c[0] - xy[0], b.c[1] - xy[1]); if (d < bd) { bd = d; best = b } }); return best }
+
+const ptr = new Map(); let pinch0 = null
+cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), s: view.s } } })
+cv.addEventListener('pointermove', (e) => {
+  if (!ptr.has(e.pointerId)) return
+  const prev = ptr.get(e.pointerId), cur = [e.clientX, e.clientY]; ptr.set(e.pointerId, cur)
+  if (ptr.size === 1) { const dx = cur[0] - prev[0], dy = cur[1] - prev[1]; if (Math.abs(dx) + Math.abs(dy) > 2) follow = false; view.cx -= dx / view.s; view.cy += dy / view.s; draw() }
+  else if (ptr.size === 2 && pinch0) { const [a, b] = [...ptr.values()]; view.s = Math.min(20, Math.max(0.15, pinch0.s * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch0.d)); draw() }
+})
+const endPtr = (e) => { ptr.delete(e.pointerId); if (ptr.size < 2) pinch0 = null }
+cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr)
+cv.addEventListener('wheel', (e) => { e.preventDefault(); const [wx, wy] = S2W(e.clientX, e.clientY); view.s = Math.min(20, Math.max(0.15, view.s * Math.exp(-e.deltaY * 0.0015))); const [nx, ny] = S2W(e.clientX, e.clientY); view.cx += wx - nx; view.cy += wy - ny; draw() }, { passive: false })
+
+function shrink(blob, max, q) {
+  return new Promise((res, rej) => { const i = new Image(); i.onload = () => { const s = Math.min(1, max / Math.max(i.width, i.height)); const c = document.createElement('canvas'); c.width = Math.round(i.width * s); c.height = Math.round(i.height * s); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); c.toBlob((bb) => bb ? res(bb) : rej(new Error('변환 실패')), 'image/jpeg', q) }; i.onerror = () => rej(new Error('사진을 읽지 못함')); i.src = URL.createObjectURL(blob) })
+}
+</script>
+</body></html>
