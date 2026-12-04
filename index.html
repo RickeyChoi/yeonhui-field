@@ -35,7 +35,7 @@ input[type=file]{display:none}
 <button id="locBtn" title="내 위치로">◎</button>
 <div id="bar">
   <label for="ph">📷 사진</label><input id="ph" type="file" accept="image/*" capture="environment">
-  <label for="vd" class="sec">🎥 동영상</label><input id="vd" type="file" accept="video/*" capture="environment">
+  <label for="vd" class="sec">🎥 동영상 30초</label><input id="vd" type="file" accept="video/*" capture="environment">
   <button id="cmpBtn" class="sec">🧭 방향</button>
   <button id="listBtn" class="sec">기록</button>
 </div>
@@ -114,6 +114,8 @@ $('ph').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = '';
 $('vd').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) take(f, 'video') }
 const pad = (n) => String(n).padStart(2, '0')
 async function take(file, kind) {
+  // 동영상은 30초 이내·25MB 이하만 받음(업로드 창구 한도). 넘으면 올리지 않고 다시 찍기를 안내
+  if (kind === 'video' && file.size > 25 * 1048576) { msg('동영상이 ' + (file.size / 1048576).toFixed(0) + 'MB라 올릴 수 없습니다(한도 25MB).\n30초 이내로 다시 찍거나, 카메라 설정을 720p 30fps로 바꿔 주세요.', 9000); return }
   const d = new Date(), ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
   const fresh = me && Date.now() - me.t < 60000
   const loc = fresh ? `_${me.lat.toFixed(6)}_${me.lon.toFixed(6)}_a${Math.round(me.acc)}` : '_nogps'
