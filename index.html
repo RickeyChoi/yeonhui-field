@@ -42,8 +42,8 @@ input[type=file]{display:none}
 <div id="loading">연희동 지도를 불러오는 중…</div>
 <script>
 'use strict'
-// 사진·영상·위치 기록은 이 휴대폰 안(localStorage)과, 공유한 구글 드라이브에만 있다. 이 페이지는 어디에도 올리지 않는다.
-// 함께 보기: 아빠·아인이가 찍은 결과는 건물 색(coverage.json)으로만 두 휴대폰에 똑같이 보인다. 누가·언제·어디서 찍었는지는 공개하지 않는다.
+// 사진·촬영 지점·다녀간 길은 보스 구글 드라이브(비공개, Apps Script 창구, 촬영 코드 필요)에만 저장된다.
+// 이 공개 저장소에는 지도 자료와 건물별 판정 상태(coverage.json)만 있다. 촬영 코드는 휴대폰에만 저장.
 const $ = (id) => document.getElementById(id)
 const cv = $('map'), g = cv.getContext('2d')
 const DPR = Math.min(2, devicePixelRatio || 1)
@@ -54,6 +54,15 @@ let me = null, heading = null
 let cov = { buildings: {}, messages: [], updated: null }
 const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch (e) { return d } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} } }
 let shots = LS.get('shots', []), track = LS.get('track', [])
+// 업로드 창구(보스 구글 계정의 Apps Script). 촬영 코드·이름은 이 휴대폰에만 저장
+const ENDPOINT = 'ENDPOINT_PLACEHOLDER'
+let CODE = LS.get('code', ''), WHO = LS.get('who', '')
+let shared = { shots: [], tracks: {} }
+let trackSent = LS.get('trackSent', 0)
+function setup(force) {
+  if (!CODE || force) { const c = prompt('촬영 코드를 입력해 주세요(클로이가 알려 드린 8자리)', CODE || ''); if (c) { CODE = c.trim(); LS.set('code', CODE) } }
+  if (!WHO || force) { const w = prompt('이 휴대폰을 쓰는 사람(예: 아빠, 아인)', WHO || ''); if (w) { WHO = w.trim().slice(0, 10); LS.set('who', WHO) } }
+}
 
 function msg(t, ms) { const m = $('msg'); if (!t) { m.style.display = 'none'; return } m.textContent = t; m.style.display = 'block'; if (ms) setTimeout(() => { if (m.textContent === t) m.style.display = 'none' }, ms) }
 
@@ -65,7 +74,7 @@ fetch('./area.json').then((r) => r.json()).then((d) => {
   A.inCircle = A.bldg.filter((b) => Math.hypot(b.c[0], b.c[1]) <= A.radius_m)
   $('src').textContent = A.src
   $('loading').style.display = 'none'
-  resize(); fit(); startGps(); loadCov(); setInterval(loadCov, 60000); stats(); draw()
+  resize(); fit(); setup(); startGps(); loadCov(); setInterval(loadCov, 60000); loadShared(); setInterval(loadShared, 60000); setInterval(sendTrack, 30000); stats(); draw()
 }).catch((e) => { $('loading').textContent = '지도 자료를 불러오지 못했습니다: ' + e })
 
 // ---------- 판정 결과(클로이가 올림) ----------
@@ -85,7 +94,7 @@ function startGps() {
     const [x, y] = toXY(p.coords.longitude, p.coords.latitude)
     me = { x, y, lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }
     const last = track[track.length - 1]
-    if (!last || Math.hypot(last[0] - x, last[1] - y) > 8) { track.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10]); if (track.length > 5000) track.shift(); LS.set('track', track) }
+    if (!last || Math.hypot(last[0] - x, last[1] - y) > 8) { track.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10, +p.coords.latitude.toFixed(6), +p.coords.longitude.toFixed(6), Date.now()]); if (track.length > 5000) { track.shift(); trackSent = Math.max(0, trackSent - 1) } LS.set('track', track) }
     if (follow) { view.cx = x; view.cy = y; if (view.s < 1.5) view.s = 2.5 }
     stats(); draw()
   }, (e) => msg(e.code === 1 ? '위치 권한이 꺼져 있습니다. 브라우저 설정에서 이 사이트의 위치를 허용해 주세요.' : 'GPS 신호를 받지 못했습니다. 잠시 뒤 다시 시도합니다.', 8000), { enableHighAccuracy: true, maximumAge: 3000 })
@@ -114,20 +123,47 @@ async function take(file, kind) {
   if (kind === 'photo' && fresh) { try { out = await shrink(file, 2560, 0.88); ext = '.jpg' } catch (e) {} }
   const name = `yh_${ts}${loc}${hd}_${kind === 'photo' ? 'p' : 'v'}${ext}`
   const f2 = new File([out], name, { type: out.type || file.type })
-  const shot = { name, kind, t: d.getTime(), x: fresh ? me.x : null, y: fresh ? me.y : null, h: heading, shared: false }
+  const shot = { name, kind, t: d.getTime(), x: fresh ? me.x : null, y: fresh ? me.y : null, lat: fresh ? +me.lat.toFixed(6) : null, lon: fresh ? +me.lon.toFixed(6) : null, h: heading, shared: false }
   shots.push(shot); LS.set('shots', shots); stats(); draw()
   await share(f2, shot)
 }
 async function share(file, shot) {
+  if (!CODE) setup(true)
+  if (!ENDPOINT.startsWith('https://')) { download(file); msg('업로드 창구가 아직 연결되지 않아 파일로 저장했습니다.', 6000); return }
+  pendingFiles.set(shot.name, file); shot.up = 'sending'; stats(); draw()
+  msg('올리는 중… (' + (file.size / 1048576).toFixed(1) + 'MB)')
   try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: file.name })
-      shot.shared = true; LS.set('shots', shots); msg('공유 화면에서 "Drive" → 폴더 "연희동 촬영"으로 올리셨다면 3~5분 뒤 판정이 지도에 나타납니다.', 7000)
-    } else { download(file); shot.shared = true; LS.set('shots', shots); msg('이 브라우저는 바로 공유가 안 되어 파일로 저장했습니다. 드라이브 앱에서 "연희동 촬영" 폴더로 올려 주세요.', 9000) }
-  } catch (e) { if (e && e.name === 'AbortError') msg('공유를 취소했습니다. "기록"에서 다시 공유할 수 있습니다.', 6000); else { download(file); msg('공유에 실패해 파일로 저장했습니다.', 6000) } }
-  pendingFiles.set(shot.name, file); stats(); draw()
+    const data = await b64(file)
+    const r = await fetch(ENDPOINT, { method: 'POST', body: JSON.stringify({ code: CODE, who: WHO, name: file.name, type: file.type, data, lat: shot.lat, lon: shot.lon, h: shot.h, t: shot.t, kind: shot.kind }) })
+    const j = await r.json()
+    if (!j.ok) throw new Error(j.error === 'code' ? '촬영 코드가 맞지 않습니다' : j.error)
+    shot.shared = true; shot.up = 'ok'; pendingFiles.delete(shot.name); LS.set('shots', shots)
+    msg('✅ 올렸습니다. 3~5분 뒤 클로이 판정이 지도에 나타납니다.', 5000); loadShared()
+  } catch (e) {
+    shot.up = 'fail'; LS.set('shots', shots)
+    msg('올리기 실패: ' + (e.message || e) + '\n"기록"에서 다시 올릴 수 있습니다(이 화면을 닫기 전까지).', 9000)
+    if (String(e.message || '').includes('코드')) setup(true)
+  }
+  stats(); draw()
 }
-const pendingFiles = new Map() // 이번 화면을 연 동안만 다시 공유 가능
+function b64(blob) { return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(blob) }) }
+async function sendTrack() {
+  if (!CODE || !ENDPOINT.startsWith('https://') || trackSent >= track.length) return
+  const pts = track.slice(trackSent).map((q) => [q[2], q[3], q[4]]).filter((q) => q[0] != null)
+  const upto = track.length
+  try { const r = await fetch(ENDPOINT, { method: 'POST', body: JSON.stringify({ code: CODE, who: WHO, op: 'track', pts }) }); const j = await r.json(); if (j.ok) { trackSent = upto; LS.set('trackSent', trackSent) } } catch (e) {}
+}
+function loadShared() {
+  if (!CODE || !ENDPOINT.startsWith('https://')) return
+  fetch(ENDPOINT + '?op=log&code=' + encodeURIComponent(CODE)).then((r) => r.json()).then((j) => {
+    if (!j.ok) return
+    shared = j.log || { shots: [], tracks: {} }
+    shared.shots.forEach((s) => { if (s.lat != null) { const q = toXY(s.lon, s.lat); s.x = q[0]; s.y = q[1] } })
+    shared.trackXY = {}; Object.entries(shared.tracks || {}).forEach(([w, pts]) => { shared.trackXY[w] = pts.map((q) => toXY(q[1], q[0])) })
+    stats(); draw()
+  }).catch(() => {})
+}
+const pendingFiles = new Map() // 이번 화면을 연 동안만 다시 올리기 가능
 function download(file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); a.remove() }
 
 // ---------- 기록 ----------
@@ -140,11 +176,12 @@ function renderList() {
   ;(cov.messages || []).slice(1, 6).forEach((t) => { const e = document.createElement('div'); e.style.cssText = 'font-size:12px;color:#666'; e.textContent = '· ' + t; s.append(e) })
   shots.slice().reverse().slice(0, 60).forEach((sh) => {
     const it = document.createElement('div'); it.className = 'it'
-    it.textContent = `${sh.kind === 'photo' ? '📷' : '🎥'} ${new Date(sh.t).toLocaleTimeString('ko-KR')} · ${sh.x == null ? '위치 없음' : '위치 있음'} · ${sh.shared ? '공유함' : '아직 안 올림'}`
+    it.textContent = `${sh.kind === 'photo' ? '📷' : '🎥'} ${new Date(sh.t).toLocaleTimeString('ko-KR')} · ${sh.x == null ? '위치 없음' : '위치 있음'} · ${sh.shared ? '올림' : sh.up === 'sending' ? '올리는 중' : '아직 안 올림'}`
     const f = pendingFiles.get(sh.name)
-    if (f) { const b = document.createElement('button'); b.textContent = '다시 공유'; b.onclick = () => share(f, sh); it.append(document.createElement('br'), b) }
+    if (f) { const b = document.createElement('button'); b.textContent = '다시 올리기'; b.onclick = () => share(f, sh); it.append(document.createElement('br'), b) }
     s.append(it)
   })
+  const who = document.createElement('button'); who.textContent = `이름·코드 바꾸기 (지금: ${WHO || '없음'})`; who.style.background = '#6b6b6b'; who.style.marginRight = '6px'; who.onclick = () => { setup(true); renderList() }; s.append(document.createElement('br'), who)
   const clr = document.createElement('button'); clr.textContent = '이 휴대폰 기록 지우기(사진·드라이브는 그대로)'; clr.style.background = '#999'
   clr.onclick = () => { if (confirm('이 휴대폰의 촬영 점·다녀간 길 기록을 지울까요? 드라이브에 올린 사진은 지워지지 않습니다.')) { shots = []; track = []; LS.set('shots', shots); LS.set('track', track); renderList(); stats(); draw() } }
   s.append(document.createElement('br'), clr)
@@ -164,8 +201,8 @@ function stats() {
     const pool = near.length ? near : ins
     pool.forEach((b) => { const s = st(b); if (s === 'ok') return; let d = Math.hypot(b.c[0] - me.x, b.c[1] - me.y); if (b.shop) d *= 0.6; if (s === 'retake') d *= 0.5; if (d < best) { best = d; nextB = b } })
   }
-  const todays = shots.filter((s) => Date.now() - s.t < 12 * 3600e3).length
-  $('st').textContent = `반경 700m 건물 ${ins.length.toLocaleString()} · 찍음 ${ok} · 다시 ${rt}\n가게 건물 ${shopOk}/${shops.length} · 오늘 찍은 수 ${todays}` +
+  const todays = shots.filter((s) => Date.now() - s.t < 12 * 3600e3).length, all = (shared.shots || []).length
+  $('st').textContent = `반경 700m 건물 ${ins.length.toLocaleString()} · 찍음 ${ok} · 다시 ${rt}\n가게 건물 ${shopOk}/${shops.length} · 내가 오늘 ${todays} · 함께 ${all}` +
     (me ? `\nGPS 정확도 약 ${Math.round(me.acc)}m` : '\nGPS 받는 중…') + (nextB ? ` · 다음: ${Math.round(Math.hypot(nextB.c[0] - me.x, nextB.c[1] - me.y))}m(빨간 테두리)` : '')
 }
 
@@ -197,7 +234,10 @@ function drawNow() {
     if (k > 1.2) { g.strokeStyle = '#a79f8e'; g.lineWidth = 0.6 * DPR; g.stroke() }
   })
   if (nextB) { g.strokeStyle = '#d02b2b'; g.lineWidth = 3 * DPR; path(nextB.xy); g.closePath(); g.stroke() }
+  const TC = ['#d9488c', '#7b5cd6', '#2a9d8f', '#e07a1f']
+  Object.entries(shared.trackXY || {}).forEach(([w, xy], i) => { if (w === WHO || xy.length < 2) return; g.strokeStyle = TC[i % TC.length] + '88'; g.lineWidth = 3 * DPR; path(xy); g.stroke() })
   if (track.length > 1) { g.strokeStyle = '#1a73e866'; g.lineWidth = 3 * DPR; path(track); g.stroke() }
+  ;(shared.shots || []).forEach((s) => { if (s.x == null || s.who === WHO) return; const [x, y] = W2S(s.x, s.y); g.fillStyle = '#d9488c'; g.beginPath(); g.arc(x, y, 4 * DPR, 0, Math.PI * 2); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5 * DPR; g.stroke() })
   shots.forEach((s) => {
     if (s.x == null) return
     const [x, y] = W2S(s.x, s.y)
