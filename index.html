@@ -27,7 +27,7 @@ input[type=file]{display:none}
 <canvas id="map"></canvas>
 <div id="top">
   <div class="card" id="stats"><b>연희동 촬영 지도</b><div id="st">불러오는 중…</div></div>
-  <div class="card" id="legend"><span style="background:#3f9b62"></span>찍음<br><span style="background:#e08a2c"></span>다시<br><span style="background:#8fb3c4"></span>판정 대기<br><span style="background:#cfc8b8"></span>안 찍음</div>
+  <div class="card" id="legend"><b style="font-size:11px">함께 보기</b><br><span style="background:#3f9b62"></span>찍음<br><span style="background:#e08a2c"></span>다시<br><span style="background:#8fb3c4"></span>판정 대기<br><span style="background:#cfc8b8"></span>안 찍음</div>
 </div>
 <div id="msg"></div>
 <div id="sheet" class="card"></div>
@@ -42,7 +42,8 @@ input[type=file]{display:none}
 <div id="loading">연희동 지도를 불러오는 중…</div>
 <script>
 'use strict'
-// 사진·영상·위치 기록은 이 휴대폰 안(localStorage)과, 보스가 공유하는 구글 드라이브에만 있다. 이 페이지는 어디에도 올리지 않는다.
+// 사진·영상·위치 기록은 이 휴대폰 안(localStorage)과, 공유한 구글 드라이브에만 있다. 이 페이지는 어디에도 올리지 않는다.
+// 함께 보기: 아빠·아인이가 찍은 결과는 건물 색(coverage.json)으로만 두 휴대폰에 똑같이 보인다. 누가·언제·어디서 찍었는지는 공개하지 않는다.
 const $ = (id) => document.getElementById(id)
 const cv = $('map'), g = cv.getContext('2d')
 const DPR = Math.min(2, devicePixelRatio || 1)
@@ -164,7 +165,7 @@ function stats() {
     pool.forEach((b) => { const s = st(b); if (s === 'ok') return; let d = Math.hypot(b.c[0] - me.x, b.c[1] - me.y); if (b.shop) d *= 0.6; if (s === 'retake') d *= 0.5; if (d < best) { best = d; nextB = b } })
   }
   const todays = shots.filter((s) => Date.now() - s.t < 12 * 3600e3).length
-  $('st').textContent = `반경 1km 건물 ${ins.length.toLocaleString()} · 찍음 ${ok} · 다시 ${rt}\n가게 건물 ${shopOk}/${shops.length} · 오늘 찍은 수 ${todays}` +
+  $('st').textContent = `반경 700m 건물 ${ins.length.toLocaleString()} · 찍음 ${ok} · 다시 ${rt}\n가게 건물 ${shopOk}/${shops.length} · 오늘 찍은 수 ${todays}` +
     (me ? `\nGPS 정확도 약 ${Math.round(me.acc)}m` : '\nGPS 받는 중…') + (nextB ? ` · 다음: ${Math.round(Math.hypot(nextB.c[0] - me.x, nextB.c[1] - me.y))}m(빨간 테두리)` : '')
 }
 
