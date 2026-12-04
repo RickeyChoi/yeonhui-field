@@ -55,7 +55,7 @@ let cov = { buildings: {}, messages: [], updated: null }
 const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch (e) { return d } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} } }
 let shots = LS.get('shots', []), track = LS.get('track', [])
 // 업로드 창구(보스 구글 계정의 Apps Script). 촬영 코드·이름은 이 휴대폰에만 저장
-const ENDPOINT = 'ENDPOINT_PLACEHOLDER'
+const ENDPOINT = 'https://script.google.com/macros/s/AKfycbxQGC2Vw6V7ANQVe7lmHJ_GdhbfF_BIylVyMAJbdH0OAbPpUJfSB6CTJVEoI4pQ4Y2k/exec'
 let CODE = LS.get('code', ''), WHO = LS.get('who', '')
 let shared = { shots: [], tracks: {} }
 let trackSent = LS.get('trackSent', 0)
